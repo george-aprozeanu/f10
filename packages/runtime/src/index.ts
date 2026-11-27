@@ -1,4 +1,5 @@
 export { diff } from "./diff";
+export { Condition } from "./condition";
 export { Graph, type Run } from "./graph";
 export { ListRegion, type ListRenderer } from "./list";
 export { anchor, el, listen, setAttr, setClass, setHidden, setProp, setText, textNode } from "./dom";

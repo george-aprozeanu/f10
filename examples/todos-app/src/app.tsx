@@ -36,6 +36,11 @@ export function App(props: Record<string, never>, state: AppState) {
       <h1>f10 todos</h1>
       <p class="scope">scope: {state.todos.scope}</p>
       <p class="count">count: {state.todos.items.length}</p>
+      {state.todos.scope === "done" ? (
+        <p class="mode">showing done</p>
+      ) : (
+        <p class="mode">showing all</p>
+      )}
       <button class="all" onclick={scopeChanged("all")}>All</button>
       <button class="done" onclick={scopeChanged("done")}>Done</button>
     </div>

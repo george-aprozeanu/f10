@@ -73,6 +73,20 @@ describe("compiler", () => {
     expect(code).toContain("function List");
   });
 
+  it("compiles a conditional into a Condition region", () => {
+    const { code, components, diagnostics, runtimeImports } = compile(`
+      export function Flag(props: {}, todos: { scope: string }) {
+        return <div>{todos.scope === "done" ? <strong class="yes">done</strong> : <em class="no">not done</em>}</div>;
+      }
+    `);
+    expect(diagnostics).toEqual([]);
+    expect(components).toEqual(["Flag"]);
+    expect(code).toContain("new Condition(");
+    expect(code).toContain("mountChild");
+    expect(code).toContain('"scope"');
+    expect(runtimeImports).toContain("Condition");
+  });
+
   it("bails on child components", () => {
     const { components, diagnostics } = compile(`
       export function Wrapper() {

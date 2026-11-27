@@ -74,9 +74,30 @@ function containsCall(node: t.Node): boolean {
   return found;
 }
 
+/** A conditional branch is an element or an explicit "nothing". */
+function asBranch(node: t.Node | null | undefined): t.JSXElement | null {
+  if (node == null) return null;
+  if (t.isJSXElement(node)) return node;
+  if (t.isNullLiteral(node)) return null;
+  if (t.isIdentifier(node) && node.name === "undefined") return null;
+  if (t.isBooleanLiteral(node) && node.value === false) return null;
+  throw new Bail("conditional branches must be elements or null");
+}
+
+function isConditionalWithJsx(expression: t.Expression): boolean {
+  if (t.isConditionalExpression(expression)) {
+    return t.isJSXElement(expression.consequent) || t.isJSXElement(expression.alternate);
+  }
+  if (t.isLogicalExpression(expression) && expression.operator === "&&") {
+    return t.isJSXElement(expression.right);
+  }
+  return false;
+}
+
 class Emitter {
   readonly decls: t.Statement[] = [];
   readonly updates: t.Statement[] = [];
+  readonly disposers: t.Statement[] = [];
   readonly reads = new Map<string, string[]>();
   private uid = 0;
 
@@ -146,6 +167,10 @@ class Emitter {
       } else if (t.isJSXExpressionContainer(child)) {
         if (t.isJSXEmptyExpression(child.expression)) continue;
         const expr = child.expression as t.Expression;
+        if (isConditionalWithJsx(expr)) {
+          this.emitConditional(elId, expr);
+          continue;
+        }
         if (containsCall(expr)) throw new Bail("function calls in child values are not supported yet");
         const textId = this.next("t");
         this.decls.push(
@@ -207,6 +232,126 @@ class Emitter {
     this.decls.push(
       t.expressionStatement(this.call("listen", [el, t.stringLiteral(event), handler])),
     );
+  }
+
+  /** Compile one JSX branch into an inline component descriptor. It closes over
+   *  the parent's `props`/`state` bindings, so it declares no reads of its own —
+   *  the parent's read set includes the branch's and drives it. */
+  private emitBranch(jsx: t.JSXElement): t.ObjectExpression {
+    const branch = new Emitter(this.meta, this.ctx, this.stateName);
+    const root = branch.emitRoot(jsx);
+    for (const segments of branch.reads.values()) this.addRead(segments);
+
+    const create = t.functionExpression(
+      null,
+      [t.identifier("_ctx"), t.identifier("_props"), t.identifier("_state")],
+      t.blockStatement([
+        ...branch.decls,
+        t.returnStatement(
+          t.objectExpression([
+            t.objectProperty(t.identifier("node"), root),
+            t.objectProperty(
+              t.identifier("update"),
+              t.functionExpression(
+                null,
+                [t.identifier("_props"), t.identifier("_state")],
+                t.blockStatement(branch.updates),
+              ),
+            ),
+            t.objectProperty(
+              t.identifier("dispose"),
+              t.functionExpression(
+                null,
+                [],
+                t.blockStatement([
+                  t.expressionStatement(
+                    t.callExpression(t.memberExpression(root, t.identifier("remove")), []),
+                  ),
+                ]),
+              ),
+            ),
+          ]),
+        ),
+      ]),
+    );
+
+    return t.objectExpression([
+      t.objectProperty(t.identifier("reads"), t.arrayExpression([])),
+      t.objectProperty(t.identifier("create"), create),
+    ]);
+  }
+
+  private emitConditional(container: t.Identifier, expression: t.Expression): void {
+    let condition: t.Expression;
+    let whenTrue: t.JSXElement | null;
+    let whenFalse: t.JSXElement | null;
+
+    if (t.isConditionalExpression(expression)) {
+      condition = expression.test;
+      whenTrue = asBranch(expression.consequent);
+      whenFalse = asBranch(expression.alternate);
+    } else if (t.isLogicalExpression(expression) && expression.operator === "&&") {
+      condition = expression.left;
+      whenTrue = asBranch(expression.right);
+      whenFalse = null;
+    } else {
+      throw new Bail("unsupported conditional form");
+    }
+    if (!whenTrue && !whenFalse) throw new Bail("conditional has no element branch");
+
+    const anchorId = this.next("anchor");
+    this.decls.push(
+      t.variableDeclaration("const", [
+        t.variableDeclarator(anchorId, this.call("anchor", [this.doc()])),
+      ]),
+    );
+    this.decls.push(this.append(container, anchorId));
+
+    this.meta.used.add("Condition");
+    const conditionId = this.next("cond");
+    this.decls.push(
+      t.variableDeclaration("const", [
+        t.variableDeclarator(
+          conditionId,
+          t.newExpression(t.identifier("Condition"), [container, anchorId]),
+        ),
+      ]),
+    );
+
+    const trueId = whenTrue ? this.next("branch") : null;
+    if (whenTrue && trueId) {
+      this.decls.push(
+        t.variableDeclaration("const", [t.variableDeclarator(trueId, this.emitBranch(whenTrue))]),
+      );
+    }
+    const falseId = whenFalse ? this.next("branch") : null;
+    if (whenFalse && falseId) {
+      this.decls.push(
+        t.variableDeclaration("const", [t.variableDeclarator(falseId, this.emitBranch(whenFalse))]),
+      );
+    }
+
+    const setStatement = (cond: t.Expression) =>
+      t.expressionStatement(
+        t.callExpression(t.memberExpression(conditionId, t.identifier("set")), [
+          cond,
+          trueId
+            ? t.arrowFunctionExpression([], this.call("mountChild", [this.ctx, trueId, t.identifier("undefined")]))
+            : t.nullLiteral(),
+          falseId
+            ? t.arrowFunctionExpression([], this.call("mountChild", [this.ctx, falseId, t.identifier("undefined")]))
+            : t.nullLiteral(),
+        ]),
+      );
+
+    this.decls.push(setStatement(condition));
+    this.updates.push(setStatement(t.cloneNode(condition, true)));
+    this.disposers.push(
+      t.expressionStatement(
+        t.callExpression(t.memberExpression(conditionId, t.identifier("dispose")), []),
+      ),
+    );
+    this.collectReads(condition);
   }
 
   private addRead(segments: string[]): void {
@@ -305,6 +450,7 @@ function compileComponent(fn: t.FunctionDeclaration, meta: Meta): t.ObjectExpres
             null,
             [],
             t.blockStatement([
+              ...emitter.disposers,
               t.expressionStatement(
                 t.callExpression(t.memberExpression(root, t.identifier("remove")), []),
               ),

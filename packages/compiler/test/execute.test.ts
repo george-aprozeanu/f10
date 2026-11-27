@@ -32,6 +32,14 @@ export function TodoRow({ todo, ontoggle, onremove }: {
 export function ScopeBadge({ label }: { label: string }, todos: { scope: string }) {
   return <span class="badge">{todos.scope}: {label}</span>;
 }
+
+export function ScopeFlag(props: Record<string, never>, todos: { scope: string }) {
+  return (
+    <div class="flag">
+      {todos.scope === "done" ? <strong class="yes">done</strong> : <em class="no">not done</em>}
+    </div>
+  );
+}
 `;
 
 function compile(source: string): string {
@@ -120,5 +128,24 @@ describe("compiled output runs", () => {
 
     store.dispatch(todos.actions.scopeChanged("important"));
     expect(host.querySelector(".badge")?.textContent).toBe("important: now");
+  });
+
+  it("swaps a conditional branch when the predicate changes", () => {
+    const store = makeStore();
+    const graph = new Graph();
+    const ctx = createContext(document, graph, store);
+    connect(store, graph);
+
+    const flag = mountChild(ctx, mod.ScopeFlag, undefined, ["todos"]);
+    const host = document.createElement("div");
+    host.appendChild(flag.node);
+
+    expect(host.querySelector("em.no")?.textContent).toBe("not done");
+    expect(host.querySelector("strong.yes")).toBeNull();
+
+    store.dispatch(todos.actions.scopeChanged("done"));
+
+    expect(host.querySelector("em.no")).toBeNull();
+    expect(host.querySelector("strong.yes")?.textContent).toBe("done");
   });
 });
