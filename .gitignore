@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-debug/
 coverage/
 *.tsbuildinfo
 packages/compiler/test/tmp/
+examples/todos-app/compiled-output.js

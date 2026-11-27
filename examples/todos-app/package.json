@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:debug": "vite build --minify false --outDir dist-debug",
     "preview": "vite preview --port 4173 --strictPort"
   },
   "dependencies": {
