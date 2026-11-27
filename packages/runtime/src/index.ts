@@ -8,8 +8,6 @@ export {
   eventValue,
   listen,
   setAttr,
-  setClass,
-  setHidden,
   setProp,
   setText,
   textNode,

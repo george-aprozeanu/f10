@@ -34,9 +34,9 @@ The design collapses to one thesis:
 
 ### State: slices are the single source of truth
 
-- State is one immutable tree composed from **slices** (RTK flavor): `createSlice({ name, initialState, reducers })`.
+- State is one immutable tree composed from **slices** (RTK flavor): `createSlice({ initialState, reducers })`.
 - Slices are **statically registered**. The registry is the app's schema; the path space is recovered *syntactically* from each slice's `initialState` — no type checker.
-- Updates happen only through **actions**. Each reducer is pure and Immer-backed, so updates are immutable and share structure.
+- Updates happen only through **actions**. Each reducer is pure; the compiler rewrites Immer-style bodies into explicit immutable updates, so there is no Immer at runtime.
 - Consequences: the state shape is knowable to the compiler; the action set is a closed union; a change is a new tree that differs from the old in O(changed).
 
 ### Views: pure functions of state
@@ -64,7 +64,7 @@ Everything else is plain TS, passed through and treated as pure-but-opaque.
 **The compiler needs no type checker.** All three anchors are recoverable from
 syntax alone:
 
-- the **schema** comes from the store's reducer map (`configureStore({ reducer:
+- the **schema** comes from the store's reducer map (`createStore({ reducer:
   { todos: todosSlice.reducer } })`), each slice's `initialState` object literal
   (field names → the path space), and each slice's `reducers` keys (→ actions);
 - a component's **state parameter** must *syntactically name* a registered slice —
@@ -109,7 +109,7 @@ Plus the runtime: store subscription, changed-path walk, patch loop.
 | Visible reads | compiled AST of the view | dynamic access hides reads |
 | Slice binding | the state param's type names a registered slice | resolved without the type checker |
 | Purity | capability-free view module + pure-import rule | TS has no effect system |
-| Immutability | Immer + `readonly`, freeze in dev | `readonly` is shallow and erased |
+| Immutability | compiler rewrites Immer-style reducer bodies + `readonly` | `readonly` is shallow and erased |
 | Serializable state | the store *is* a data structure | — |
 | Runtime enforcement | islands + dev-time invariants | types are erased |
 

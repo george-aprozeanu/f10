@@ -140,9 +140,9 @@ describe("compiler", () => {
 
   it("resolves a state-reading child's slice from the store's reducer map", () => {
     const { code, diagnostics } = compile(`
-      import { configureStore, createSlice } from "@reduxjs/toolkit";
-      const todosSlice = createSlice({ name: "todos", initialState: { items: [] as string[] }, reducers: {} });
-      configureStore({ reducer: { todos: todosSlice.reducer } });
+      import { createSlice, createStore } from "@f10/runtime";
+      const todosSlice = createSlice({ initialState: { items: [] as string[] }, reducers: {} });
+      createStore({ reducer: { todos: todosSlice.reducer } });
       type TodosState = ReturnType<typeof todosSlice.reducer>;
       export function Row(props: Record<string, never>, todos: TodosState) {
         return <li>{todos.items.length}</li>;

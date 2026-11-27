@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { transformSync } from "@babel/core";
-import { connect, createContext, Graph, mountChild } from "@f10/runtime";
-import { configureStore, createSlice } from "@reduxjs/toolkit";
+import { connect, createContext, createSlice, createStore, Graph, mountChild } from "@f10/runtime";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -82,33 +81,40 @@ function compile(source: string): string {
   return output!.code!;
 }
 
+type Todo = { id: number; text: string; done: boolean };
+
+// The runtime's own slice/store — the same surface the example app uses. The
+// reducers return new state here; inside a compiled module the compiler rewrites
+// Immer-style bodies into exactly this shape (and appends the `return`).
 const todos = createSlice({
-  name: "todos",
-  initialState: {
-    items: [] as { id: number; text: string; done: boolean }[],
-    scope: "all" as string,
-  },
+  initialState: { items: [] as Todo[], scope: "all" as string },
   reducers: {
+    added(state, action: { payload: string }) {
+      const id = state.items.reduce((max: number, t: Todo) => Math.max(max, t.id), 0) + 1;
+      return { ...state, items: [...state.items, { id, text: action.payload, done: false }] };
+    },
     toggled(state, action: { payload: number }) {
-      const todo = state.items.find((t) => t.id === action.payload);
-      if (todo) todo.done = !todo.done;
+      return {
+        ...state,
+        items: state.items.map((t: Todo) =>
+          t.id === action.payload ? { ...t, done: !t.done } : t,
+        ),
+      };
     },
     removed(state, action: { payload: number }) {
-      state.items = state.items.filter((t) => t.id !== action.payload);
+      return { ...state, items: state.items.filter((t: Todo) => t.id !== action.payload) };
     },
     scopeChanged(state, action: { payload: string }) {
-      state.scope = action.payload;
+      return { ...state, scope: action.payload };
     },
   },
 });
 
-function makeStore() {
-  return configureStore({
-    reducer: { todos: todos.reducer },
-    preloadedState: {
-      todos: { items: [{ id: 1, text: "write the compiler", done: false }], scope: "all" },
-    },
-  });
+/** A store seeded by adding one item per text. */
+function makeStore(texts: string[] = []) {
+  const store = createStore({ reducer: { todos: todos.reducer } });
+  for (const text of texts) store.dispatch(todos.actions.added(text));
+  return store;
 }
 
 let mod: any;
@@ -122,7 +128,7 @@ beforeAll(async () => {
 
 describe("compiled output runs", () => {
   it("builds DOM and dispatches on interaction (props-only leaf)", () => {
-    const store = makeStore();
+    const store = makeStore(["write the compiler"]);
     const ctx = createContext(document, new Graph(), store);
 
     const row = mountChild(ctx, mod.TodoRow, {
@@ -194,18 +200,7 @@ describe("compiled output runs", () => {
   });
 
   it("renders a derived keyed list, dispatches from a row, and swaps to the empty branch", () => {
-    const store = configureStore({
-      reducer: { todos: todos.reducer },
-      preloadedState: {
-        todos: {
-          items: [
-            { id: 1, text: "a", done: false },
-            { id: 2, text: "b", done: false },
-          ],
-          scope: "all",
-        },
-      },
-    });
+    const store = makeStore(["a", "b"]);
     const graph = new Graph();
     const ctx = createContext(document, graph, store);
     connect(store, graph);
@@ -235,5 +230,34 @@ describe("compiled output runs", () => {
     store.dispatch(todos.actions.removed(2));
     expect(host.querySelectorAll("li.row")).toHaveLength(0);
     expect(host.querySelector(".empty")).toBeTruthy();
+  });
+
+  it("reuses list item nodes for keys that persist across an update", () => {
+    const store = makeStore(["a", "b"]);
+    const graph = new Graph();
+    const ctx = createContext(document, graph, store);
+    connect(store, graph);
+
+    const list = mountChild(
+      ctx,
+      mod.TodoList,
+      { heading: "Todos", ontoggle: todos.actions.toggled, onremove: todos.actions.removed },
+      ["todos"],
+    );
+    const host = document.createElement("div");
+    host.appendChild(list.node);
+
+    const first = host.querySelectorAll("li.row")[0];
+    const second = host.querySelectorAll("li.row")[1];
+
+    // Toggling the second item changes its data but keeps the key set, so the
+    // region must reuse both nodes rather than rebuild them.
+    (host.querySelectorAll("li.row input")[1] as HTMLInputElement).dispatchEvent(
+      new Event("change", { bubbles: true }),
+    );
+
+    expect(host.querySelectorAll("li.row")[0]).toBe(first);
+    expect(host.querySelectorAll("li.row")[1]).toBe(second);
+    expect((host.querySelectorAll("li.row input")[1] as HTMLInputElement).checked).toBe(true);
   });
 });

@@ -37,18 +37,6 @@ export function setProp(node: Element, name: string, value: unknown): void {
   setAttr(node, name, value);
 }
 
-export function setClass(node: Element, value: string): void {
-  if (node.className !== value) node.className = value;
-}
-
-export function setHidden(node: Element, hidden: boolean): void {
-  if (hidden) {
-    node.setAttribute("hidden", "");
-  } else if (node.hasAttribute("hidden")) {
-    node.removeAttribute("hidden");
-  }
-}
-
 /** The payload a bare event creator is dispatched with: an event target's
  *  `value`, or a form's first field's value for a submit. */
 export function eventValue(target: EventTarget | null): string {
