@@ -87,14 +87,43 @@ describe("compiler", () => {
     expect(runtimeImports).toContain("Condition");
   });
 
-  it("bails on child components", () => {
-    const { components, diagnostics } = compile(`
+  it("compiles a props-only child usage", () => {
+    const { code, components, diagnostics, runtimeImports } = compile(`
+      export function Label({ text }: { text: string }) {
+        return <span class="label">{text}</span>;
+      }
+      export function Wrap(props: Record<string, never>) {
+        return <div><Label text="hi" /></div>;
+      }
+    `);
+    expect(diagnostics).toEqual([]);
+    expect(components).toEqual(["Label", "Wrap"]);
+    expect(code).toContain("mountChild(ctx, Label");
+    expect(runtimeImports).toContain("mountChild");
+  });
+
+  it("bails on a child that reads a slice", () => {
+    const { diagnostics } = compile(`
+      export function Child(props: Record<string, never>, todos: { x: number }) {
+        return <span>{todos.x}</span>;
+      }
+      export function Parent(props: Record<string, never>) {
+        return <div><Child /></div>;
+      }
+    `);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].name).toBe("Parent");
+  });
+
+  it("bails on a child component that is not declared in the module", () => {
+    const { code, components, diagnostics } = compile(`
       export function Wrapper() {
         return <div><Child /></div>;
       }
     `);
     expect(components).toEqual([]);
     expect(diagnostics).toHaveLength(1);
+    expect(code).toContain("function Wrapper");
   });
 
   it("ignores functions that are not component-shaped", () => {

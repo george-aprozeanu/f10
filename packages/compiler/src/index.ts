@@ -34,6 +34,7 @@ interface Meta {
   components: string[];
   diagnostics: Diagnostic[];
   used: Set<string>;
+  local: Map<string, { state: boolean }>;
 }
 
 class Bail extends Error {}
@@ -94,6 +95,19 @@ function isConditionalWithJsx(expression: t.Expression): boolean {
   return false;
 }
 
+function hasChildren(jsx: t.JSXElement): boolean {
+  for (const child of jsx.children) {
+    if (t.isJSXText(child)) {
+      if (jsxText(child.value) !== "") return true;
+    } else if (t.isJSXExpressionContainer(child)) {
+      if (!t.isJSXEmptyExpression(child.expression)) return true;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
 class Emitter {
   readonly decls: t.Statement[] = [];
   readonly updates: t.Statement[] = [];
@@ -108,6 +122,10 @@ class Emitter {
   ) {}
 
   emitRoot(node: t.JSXElement): t.Identifier {
+    const name = node.openingElement.name;
+    if (t.isJSXIdentifier(name) && /^[A-Z]/.test(name.name)) {
+      throw new Bail("a component's root must be an element");
+    }
     return this.emitElement(node, null);
   }
 
@@ -185,6 +203,11 @@ class Emitter {
         );
         this.collectReads(expr);
       } else if (t.isJSXElement(child)) {
+        const childName = child.openingElement.name;
+        if (t.isJSXIdentifier(childName) && /^[A-Z]/.test(childName.name)) {
+          this.emitChild(elId, child);
+          continue;
+        }
         this.emitElement(child, elId);
       } else {
         throw new Bail("unsupported JSX child");
@@ -354,6 +377,75 @@ class Emitter {
     this.collectReads(condition);
   }
 
+  /** Emit a props-only child component: `mountChild` once, `update` its props,
+   *  and dispose it with the parent. */
+  private emitChild(parent: t.Identifier, jsx: t.JSXElement): void {
+    const nameNode = jsx.openingElement.name;
+    if (!t.isJSXIdentifier(nameNode)) throw new Bail("unsupported component reference");
+    const name = nameNode.name;
+
+    const info = this.meta.local.get(name);
+    if (!info) throw new Bail(`child component ${name} is not declared in this module`);
+    if (info.state) throw new Bail(`child component ${name} reads a slice; only props-only children are supported yet`);
+    if (hasChildren(jsx)) throw new Bail("children passed to components are not supported yet");
+
+    const props = this.buildProps(jsx);
+    const childId = this.next("child");
+    this.decls.push(
+      t.variableDeclaration("const", [
+        t.variableDeclarator(
+          childId,
+          this.call("mountChild", [this.ctx, t.identifier(name), t.cloneNode(props, true)]),
+        ),
+      ]),
+    );
+    this.decls.push(this.append(parent, t.memberExpression(childId, t.identifier("node"))));
+    this.updates.push(
+      t.expressionStatement(
+        t.callExpression(t.memberExpression(childId, t.identifier("update")), [
+          t.cloneNode(props, true),
+        ]),
+      ),
+    );
+    this.disposers.push(
+      t.expressionStatement(
+        t.callExpression(t.memberExpression(childId, t.identifier("dispose")), []),
+      ),
+    );
+  }
+
+  private buildProps(jsx: t.JSXElement): t.ObjectExpression {
+    const properties: t.ObjectProperty[] = [];
+    for (const attr of jsx.openingElement.attributes) {
+      if (t.isJSXSpreadAttribute(attr)) throw new Bail("spread props are not supported yet");
+      const nameNode = attr.name;
+      if (!t.isJSXIdentifier(nameNode)) throw new Bail("namespaced props are not supported");
+      const key = nameNode.name;
+      if (key === "key") continue;
+
+      let value: t.Expression;
+      if (attr.value == null) {
+        value = t.booleanLiteral(true);
+      } else if (t.isStringLiteral(attr.value)) {
+        value = t.stringLiteral(attr.value.value);
+      } else if (t.isJSXExpressionContainer(attr.value)) {
+        if (t.isJSXEmptyExpression(attr.value.expression)) continue;
+        value = attr.value.expression as t.Expression;
+        this.collectReads(value);
+      } else {
+        throw new Bail("unsupported prop value");
+      }
+
+      properties.push(
+        t.objectProperty(
+          t.isValidIdentifier(key) ? t.identifier(key) : t.stringLiteral(key),
+          value,
+        ),
+      );
+    }
+    return t.objectExpression(properties);
+  }
+
   private addRead(segments: string[]): void {
     this.reads.set(segments.join("\u0000"), segments);
   }
@@ -384,7 +476,8 @@ class Emitter {
 
 function compileComponent(fn: t.FunctionDeclaration, meta: Meta): t.ObjectExpression {
   const propsParam = fn.params[0];
-  if (!propsParam || (!t.isIdentifier(propsParam) && !t.isObjectPattern(propsParam))) {
+  const hasProps = propsParam != null;
+  if (hasProps && !t.isIdentifier(propsParam) && !t.isObjectPattern(propsParam)) {
     throw new Bail("props parameter must be an identifier or an object pattern");
   }
   const stateParam = fn.params[1];
@@ -402,11 +495,15 @@ function compileComponent(fn: t.FunctionDeclaration, meta: Meta): t.ObjectExpres
 
   const props0 = t.identifier("_props0");
   const state0 = t.identifier("_state0");
-  const pattern = t.cloneNode(propsParam, true) as t.LVal;
 
-  const createBody: t.Statement[] = [
-    t.variableDeclaration("let", [t.variableDeclarator(pattern, props0)]),
-  ];
+  const createBody: t.Statement[] = [];
+  if (hasProps) {
+    createBody.push(
+      t.variableDeclaration("let", [
+        t.variableDeclarator(t.cloneNode(propsParam, true) as t.LVal, props0),
+      ]),
+    );
+  }
   if (stateName) {
     createBody.push(
       t.variableDeclaration("let", [
@@ -416,11 +513,14 @@ function compileComponent(fn: t.FunctionDeclaration, meta: Meta): t.ObjectExpres
   }
   createBody.push(...emitter.decls);
 
-  const updateBody: t.Statement[] = [
-    t.expressionStatement(
-      t.assignmentExpression("=", t.cloneNode(propsParam, true) as t.LVal, t.identifier("_props")),
-    ),
-  ];
+  const updateBody: t.Statement[] = [];
+  if (hasProps) {
+    updateBody.push(
+      t.expressionStatement(
+        t.assignmentExpression("=", t.cloneNode(propsParam, true) as t.LVal, t.identifier("_props")),
+      ),
+    );
+  }
   if (stateName) {
     updateBody.push(
       t.expressionStatement(
@@ -478,8 +578,18 @@ export default function f10(): PluginObj {
     name: "f10",
     visitor: {
       Program: {
-        enter(_path: NodePath<t.Program>, state: any) {
-          state.f10 = { components: [], diagnostics: [], used: new Set<string>() } as Meta;
+        enter(path: NodePath<t.Program>, state: any) {
+          const local = new Map<string, { state: boolean }>();
+          for (const statement of path.node.body) {
+            const declaration =
+              t.isExportNamedDeclaration(statement) && statement.declaration
+                ? statement.declaration
+                : statement;
+            if (t.isFunctionDeclaration(declaration) && declaration.id && isComponentShaped(declaration)) {
+              local.set(declaration.id.name, { state: declaration.params.length > 1 });
+            }
+          }
+          state.f10 = { components: [], diagnostics: [], used: new Set<string>(), local } as Meta;
         },
         exit(path: NodePath<t.Program>, state: any) {
           const meta = state.f10 as Meta;

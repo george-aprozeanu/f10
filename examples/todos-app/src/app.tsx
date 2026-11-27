@@ -30,11 +30,15 @@ export type AppState = { todos: { items: Todo[]; scope: Scope } };
  * a *slice* from a component is what the compiler's slice-resolution pass will
  * do; until then, a root may address `state.<slice>` directly.
  */
+export function Label({ text }: { text: string }) {
+  return <span class="label">{text}</span>;
+}
+
 export function App(props: Record<string, never>, state: AppState) {
   return (
     <div class="app">
       <h1>f10 todos</h1>
-      <p class="scope">scope: {state.todos.scope}</p>
+      <p class="scope">scope: <Label text={state.todos.scope} /></p>
       <p class="count">count: {state.todos.items.length}</p>
       {state.todos.scope === "done" ? (
         <p class="mode">showing done</p>

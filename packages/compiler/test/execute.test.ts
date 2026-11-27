@@ -40,6 +40,14 @@ export function ScopeFlag(props: Record<string, never>, todos: { scope: string }
     </div>
   );
 }
+
+export function Label({ text }: { text: string }) {
+  return <span class="label">{text}</span>;
+}
+
+export function Counter(props: Record<string, never>, todos: { scope: string }) {
+  return <div class="counter"><Label text={todos.scope} /></div>;
+}
 `;
 
 function compile(source: string): string {
@@ -147,5 +155,20 @@ describe("compiled output runs", () => {
 
     expect(host.querySelector("em.no")).toBeNull();
     expect(host.querySelector("strong.yes")?.textContent).toBe("done");
+  });
+
+  it("renders a props-only child and pushes prop updates", () => {
+    const store = makeStore();
+    const graph = new Graph();
+    const ctx = createContext(document, graph, store);
+    connect(store, graph);
+
+    const counter = mountChild(ctx, mod.Counter, undefined, ["todos"]);
+    const host = document.createElement("div");
+    host.appendChild(counter.node);
+
+    expect(host.querySelector(".label")?.textContent).toBe("all");
+    store.dispatch(todos.actions.scopeChanged("done"));
+    expect(host.querySelector(".label")?.textContent).toBe("done");
   });
 });
