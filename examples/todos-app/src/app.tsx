@@ -1,4 +1,4 @@
-import { configureStore, createSlice } from "@reduxjs/toolkit";
+import { createSlice, createStore } from "@f10/runtime";
 
 export type Todo = { id: number; text: string; done: boolean };
 export type Scope = "all" | "done";
@@ -12,20 +12,27 @@ const todosSlice = createSlice({
       { id: 3, text: "ship it", done: false },
     ] as Todo[],
     scope: "all" as Scope,
-    nextId: 4,
   },
   reducers: {
-    added(state, action: { payload: string }) {
-      state.items.push({ id: state.nextId++, text: action.payload, done: false });
+    added(state: { items: Todo[] }, action: { payload: string }) {
+      state.items = [
+        ...state.items,
+        {
+          id: state.items.reduce((max: number, t: Todo) => Math.max(max, t.id), 0) + 1,
+          text: action.payload,
+          done: false,
+        },
+      ];
     },
-    toggled(state, action: { payload: number }) {
-      const todo = state.items.find((t) => t.id === action.payload);
-      if (todo) todo.done = !todo.done;
+    toggled(state: { items: Todo[] }, action: { payload: number }) {
+      state.items = state.items.map((t: Todo) =>
+        t.id === action.payload ? { ...t, done: !t.done } : t,
+      );
     },
-    removed(state, action: { payload: number }) {
-      state.items = state.items.filter((t) => t.id !== action.payload);
+    removed(state: { items: Todo[] }, action: { payload: number }) {
+      state.items = state.items.filter((t: Todo) => t.id !== action.payload);
     },
-    scopeChanged(state, action: { payload: Scope }) {
+    scopeChanged(state: { scope: Scope }, action: { payload: Scope }) {
       state.scope = action.payload;
     },
   },
@@ -35,7 +42,7 @@ export const { added, toggled, removed, scopeChanged } = todosSlice.actions;
 
 /** Declared statically so the compiler can read the reducer map and resolve
  *  which slice each state-reading component reads. */
-export const store = configureStore({ reducer: { todos: todosSlice.reducer } });
+export const store = createStore({ reducer: { todos: todosSlice.reducer } });
 
 export type TodosState = ReturnType<typeof todosSlice.reducer>;
 
@@ -71,7 +78,7 @@ export function TodoList(
   },
   todos: TodosState,
 ) {
-  const shown = todos.items.filter((t) => todos.scope === "all" || t.done);
+  const shown = todos.items.filter((t: Todo) => todos.scope === "all" || t.done);
   return (
     <section class="list">
       <h2>{heading} <span class="count">{shown.length}</span></h2>
@@ -79,7 +86,7 @@ export function TodoList(
         <p class="empty">nothing to show</p>
       ) : (
         <ul>
-          {shown.map((t) => (
+          {shown.map((t: Todo) => (
             <TodoRow key={t.id} todo={t} ontoggle={ontoggle} onremove={onremove} />
           ))}
         </ul>

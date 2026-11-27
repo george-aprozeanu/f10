@@ -15,5 +15,6 @@ export {
   textNode,
 } from "./dom";
 export { createContext, mount, mountChild, connect, type Child, type Root } from "./mount";
+export { createSlice, createStore, type Slice, type SliceDefinition, type StoreOptions } from "./slice";
 export { isAncestorOrSelf, pathKey, getAt, type Path } from "./paths";
 export type { Component, ComponentContext, Instance, Store } from "./types";

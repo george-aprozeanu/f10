@@ -186,6 +186,42 @@ describe("compiler", () => {
     expect(diagnostics[0].reason).toContain("closures");
   });
 
+  it("rewrites reducer bodies into immutable updates", () => {
+    const { code, diagnostics } = compile(`
+      import { createSlice } from "@f10/runtime";
+      export const todos = createSlice({
+        name: "todos",
+        initialState: { items: [] },
+        reducers: {
+          added(state, action) { state.items.push(action.payload); },
+          removed(state, action) { state.items = state.items.filter((x) => x !== action.payload); },
+        },
+      });
+    `);
+    expect(diagnostics).toEqual([]);
+    expect(code).toContain("...state");
+    expect(code).toContain("return state");
+    expect(code).not.toContain("state.items.push");
+  });
+
+  it("rejects reducer bodies outside the immutable subset", () => {
+    expect(() =>
+      compile(`
+        import { createSlice } from "@f10/runtime";
+        const s = createSlice({
+          name: "x",
+          initialState: { items: [] },
+          reducers: {
+            bad(state, action) {
+              const t = state.items.find((x) => x.id === action.payload);
+              if (t) t.done = true;
+            },
+          },
+        });
+      `),
+    ).toThrow();
+  });
+
   it("bails on a child that reads a slice", () => {
     const { diagnostics } = compile(`
       export function Child(props: Record<string, never>, todos: { x: number }) {

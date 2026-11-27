@@ -9,9 +9,7 @@
     "build:debug": "vite build --minify false --outDir dist-debug",
     "preview": "vite preview --port 4173 --strictPort"
   },
-  "dependencies": {
-    "@reduxjs/toolkit": "^2.5.0"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@f10/build": "*",
     "vite": "^5.4.0"

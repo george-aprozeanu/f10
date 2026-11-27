@@ -122,7 +122,8 @@ function collectReducerMap(
 ): void {
   walk(program, (node) => {
     if (!t.isCallExpression(node)) return;
-    if (!t.isIdentifier(node.callee) || node.callee.name !== "configureStore") return;
+    if (!t.isIdentifier(node.callee)) return;
+    if (node.callee.name !== "configureStore" && node.callee.name !== "createStore") return;
     const arg = node.arguments[0];
     if (!arg || !t.isObjectExpression(arg)) return;
     let reducer: t.Node | null = null;
@@ -171,6 +172,132 @@ function isListExpression(expression: t.Expression): expression is t.CallExpress
     fn.params.length === 1 &&
     t.isIdentifier(fn.params[0])
   );
+}
+
+// --- reducer rewriting (the Immer-shaped subset) ----------------------------
+
+function unsupported(what: string): never {
+  throw new Error(
+    `f10: unsupported reducer statement (${what}). Reducers must be simple ` +
+      `immutable updates: assign to a \`state.field\`, or call push/unshift/pop/shift on one.`,
+  );
+}
+
+function isStateField(node: t.Node): node is t.MemberExpression {
+  return (
+    t.isMemberExpression(node) &&
+    !node.computed &&
+    t.isIdentifier(node.object) &&
+    node.object.name === "state" &&
+    t.isIdentifier(node.property)
+  );
+}
+
+function stateField(name: string): t.MemberExpression {
+  return t.memberExpression(t.identifier("state"), t.identifier(name));
+}
+
+/** `state.f = v`  ->  `state = { ...state, f: v }` */
+function assignField(field: string, value: t.Expression): t.Statement {
+  return t.expressionStatement(
+    t.assignmentExpression(
+      "=",
+      t.identifier("state"),
+      t.objectExpression([
+        t.spreadElement(t.identifier("state")),
+        t.objectProperty(
+          t.isValidIdentifier(field) ? t.identifier(field) : t.stringLiteral(field),
+          value,
+        ),
+      ]),
+    ),
+  );
+}
+
+function transformReducerStatement(statement: t.Statement): t.Statement {
+  if (!t.isExpressionStatement(statement)) return unsupported(statement.type);
+  const expression = statement.expression;
+
+  if (t.isAssignmentExpression(expression) && expression.operator === "=") {
+    if (!isStateField(expression.left)) unsupported("assignment target must be state.field");
+    return assignField((expression.left.property as t.Identifier).name, expression.right);
+  }
+
+  if (t.isCallExpression(expression) && t.isMemberExpression(expression.callee)) {
+    const method = expression.callee.property;
+    const target = expression.callee.object;
+    if (t.isIdentifier(method) && isStateField(target)) {
+      const field = (target.property as t.Identifier).name;
+      const args = expression.arguments.filter(
+        (argument): argument is t.Expression | t.SpreadElement => !t.isArgumentPlaceholder(argument),
+      );
+      const sliceOf = (from: t.Expression, to?: t.Expression) =>
+        t.callExpression(t.memberExpression(stateField(field), t.identifier("slice")), [
+          from,
+          ...(to ? [to] : []),
+        ]);
+
+      switch (method.name) {
+        case "push":
+          return assignField(field, t.arrayExpression([t.spreadElement(stateField(field)), ...args]));
+        case "unshift":
+          return assignField(field, t.arrayExpression([...args, t.spreadElement(stateField(field))]));
+        case "pop":
+          return assignField(field, sliceOf(t.numericLiteral(0), t.unaryExpression("-", t.numericLiteral(1))));
+        case "shift":
+          return assignField(field, sliceOf(t.numericLiteral(1)));
+      }
+    }
+  }
+
+  return unsupported(expression.type);
+}
+
+function rewriteReducerBody(body: t.BlockStatement): t.BlockStatement {
+  const statements = body.body.map(transformReducerStatement);
+  statements.push(t.returnStatement(t.identifier("state")));
+  return t.blockStatement(statements);
+}
+
+function requireStateParam(params: readonly t.Node[], label: string): void {
+  const first = params[0];
+  if (!first || !t.isIdentifier(first) || first.name !== "state") {
+    unsupported(`${label}: the first reducer parameter must be named \`state\``);
+  }
+}
+
+/** Rewrite a `createSlice({ reducers })` argument so each reducer returns state. */
+function rewriteCreateSlice(call: t.CallExpression): void {
+  const arg = call.arguments[0];
+  if (!arg || !t.isObjectExpression(arg)) return;
+
+  let reducers: t.ObjectExpression | null = null;
+  for (const property of arg.properties) {
+    if (
+      t.isObjectProperty(property) &&
+      t.isIdentifier(property.key) &&
+      property.key.name === "reducers" &&
+      t.isObjectExpression(property.value)
+    ) {
+      reducers = property.value;
+    }
+  }
+  if (!reducers) return;
+
+  reducers.properties = reducers.properties.map((property) => {
+    if (t.isObjectMethod(property)) {
+      requireStateParam(property.params, "reducer");
+      return t.objectMethod("method", property.key, property.params, rewriteReducerBody(property.body));
+    }
+    if (t.isObjectProperty(property) && t.isFunctionExpression(property.value)) {
+      requireStateParam(property.value.params, "reducer");
+      return t.objectProperty(
+        property.key,
+        t.functionExpression(null, property.value.params, rewriteReducerBody(property.value.body)),
+      );
+    }
+    return unsupported("reducers must be methods");
+  });
 }
 
 function walk(node: t.Node, visit: (node: t.Node) => void): void {
@@ -1048,6 +1175,10 @@ export default function f10(): PluginObj {
             runtimeImports: names,
           };
         },
+      },
+      CallExpression(path: NodePath<t.CallExpression>) {
+        const callee = path.node.callee;
+        if (t.isIdentifier(callee) && callee.name === "createSlice") rewriteCreateSlice(path.node);
       },
       FunctionDeclaration(path: NodePath<t.FunctionDeclaration>, state: any) {
         if (path.parentPath?.isExportDefaultDeclaration()) return;
