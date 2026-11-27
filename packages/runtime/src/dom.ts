@@ -26,6 +26,17 @@ export function setAttr(node: Element, name: string, value: unknown): void {
   if (node.getAttribute(name) !== next) node.setAttribute(name, next);
 }
 
+/** Set a DOM *property* when one exists (`checked`, `value`, `disabled`), else an
+ *  attribute (`class`, `data-*`). This is what compiled attribute holes use. */
+export function setProp(node: Element, name: string, value: unknown): void {
+  if (name in node) {
+    const next = value == null ? "" : value;
+    if ((node as any)[name] !== next) (node as any)[name] = next;
+    return;
+  }
+  setAttr(node, name, value);
+}
+
 export function setClass(node: Element, value: string): void {
   if (node.className !== value) node.className = value;
 }

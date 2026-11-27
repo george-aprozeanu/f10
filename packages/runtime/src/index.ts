@@ -1,7 +1,7 @@
 export { diff } from "./diff";
 export { Graph, type Run } from "./graph";
 export { ListRegion, type ListRenderer } from "./list";
-export { anchor, el, listen, setAttr, setClass, setHidden, setText, textNode } from "./dom";
-export { createContext, mount, mountChild, type Child, type Root } from "./mount";
+export { anchor, el, listen, setAttr, setClass, setHidden, setProp, setText, textNode } from "./dom";
+export { createContext, mount, mountChild, connect, type Child, type Root } from "./mount";
 export { isAncestorOrSelf, pathKey, getAt, type Path } from "./paths";
 export type { Component, ComponentContext, Instance, Store } from "./types";

@@ -62,6 +62,23 @@ export interface Root {
   dispose(): void;
 }
 
+/**
+ * Wire a store's updates into a graph: on each dispatch, diff the new state
+ * against the previous one and invalidate the affected registrations.
+ *
+ * This is the runtime's whole update loop, and it is deliberately separate from
+ * `mount` so an embedding can connect a store to a graph it already owns.
+ */
+export function connect(store: Store, graph: Graph): () => void {
+  let state = store.getState();
+  return store.subscribe(() => {
+    const next = store.getState();
+    const leaves = diff(state, next);
+    state = next;
+    graph.changed(leaves);
+  });
+}
+
 /** Mount a root component against a store into `host`. */
 export function mount<P, S>(
   component: Component<P, S>,
@@ -81,17 +98,11 @@ export function mount<P, S>(
     inner.update(rootProps, store.getState());
   });
 
-  let state = store.getState();
-  const unsubscribe = store.subscribe(() => {
-    const next = store.getState();
-    const leaves = diff(state, next);
-    state = next;
-    graph.changed(leaves);
-  });
+  const disconnect = connect(store as Store, graph);
 
   return {
     dispose() {
-      unsubscribe();
+      disconnect();
       disposeReads();
       inner.dispose();
     },

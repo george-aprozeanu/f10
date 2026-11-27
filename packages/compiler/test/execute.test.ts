@@ -1,0 +1,124 @@
+// @vitest-environment jsdom
+import { transformSync } from "@babel/core";
+import { connect, createContext, Graph, mountChild } from "@f10/runtime";
+import { configureStore, createSlice } from "@reduxjs/toolkit";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
+import f10 from "../src/index";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const tmpDir = join(here, "tmp");
+
+/** Source in the f10 surface, exercising props-only and state-reading leaves. */
+const SOURCE = `
+type Todo = { id: number; text: string; done: boolean };
+
+export function TodoRow({ todo, ontoggle, onremove }: {
+  todo: Todo;
+  ontoggle: (id: number) => unknown;
+  onremove: (id: number) => unknown;
+}) {
+  return (
+    <li class="row">
+      <input type="checkbox" checked={todo.done} onchange={ontoggle(todo.id)} />
+      <span class="text">{todo.text}</span>
+      <button class="remove" onclick={onremove(todo.id)}>x</button>
+    </li>
+  );
+}
+
+export function ScopeBadge({ label }: { label: string }, todos: { scope: string }) {
+  return <span class="badge">{todos.scope}: {label}</span>;
+}
+`;
+
+function compile(source: string): string {
+  const output = transformSync(source, {
+    filename: "compiled.tsx",
+    configFile: false,
+    babelrc: false,
+    parserOpts: { plugins: ["jsx", "typescript"] },
+    plugins: [f10],
+  });
+  return output!.code!;
+}
+
+const todos = createSlice({
+  name: "todos",
+  initialState: {
+    items: [] as { id: number; text: string; done: boolean }[],
+    scope: "all" as string,
+  },
+  reducers: {
+    toggled(state, action: { payload: number }) {
+      const todo = state.items.find((t) => t.id === action.payload);
+      if (todo) todo.done = !todo.done;
+    },
+    removed(state, action: { payload: number }) {
+      state.items = state.items.filter((t) => t.id !== action.payload);
+    },
+    scopeChanged(state, action: { payload: string }) {
+      state.scope = action.payload;
+    },
+  },
+});
+
+function makeStore() {
+  return configureStore({
+    reducer: { todos: todos.reducer },
+    preloadedState: {
+      todos: { items: [{ id: 1, text: "write the compiler", done: false }], scope: "all" },
+    },
+  });
+}
+
+let mod: any;
+
+beforeAll(async () => {
+  mkdirSync(tmpDir, { recursive: true });
+  const file = join(tmpDir, `compiled-${Date.now()}.ts`);
+  writeFileSync(file, compile(SOURCE));
+  mod = await import(pathToFileURL(file).href);
+});
+
+describe("compiled output runs", () => {
+  it("builds DOM and dispatches on interaction (props-only leaf)", () => {
+    const store = makeStore();
+    const ctx = createContext(document, new Graph(), store);
+
+    const row = mountChild(ctx, mod.TodoRow, {
+      todo: store.getState().todos.items[0],
+      ontoggle: todos.actions.toggled,
+      onremove: todos.actions.removed,
+    });
+    const host = document.createElement("div");
+    host.appendChild(row.node);
+
+    expect(host.querySelector("li.row .text")?.textContent).toBe("write the compiler");
+    const checkbox = host.querySelector("input") as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+
+    checkbox.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(store.getState().todos.items[0].done).toBe(true);
+  });
+
+  it("re-reads state on change (state-reading leaf)", () => {
+    const store = makeStore();
+    const graph = new Graph();
+    const ctx = createContext(document, graph, store);
+    connect(store, graph);
+
+    expect(mod.ScopeBadge.reads).toEqual([["scope"]]);
+
+    const badge = mountChild(ctx, mod.ScopeBadge, { label: "now" }, ["todos"]);
+    const host = document.createElement("div");
+    host.appendChild(badge.node);
+
+    expect(host.querySelector(".badge")?.textContent).toBe("all: now");
+
+    store.dispatch(todos.actions.scopeChanged("important"));
+    expect(host.querySelector(".badge")?.textContent).toBe("important: now");
+  });
+});
