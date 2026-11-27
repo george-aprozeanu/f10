@@ -1,0 +1,16 @@
+{
+  "name": "@f10/build",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./vite": "./src/vite.ts"
+  },
+  "dependencies": {
+    "@babel/core": "^7.26.0",
+    "@f10/compiler": "*"
+  },
+  "devDependencies": {
+    "vite": "^5.4.0"
+  }
+}
