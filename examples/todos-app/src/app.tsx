@@ -4,7 +4,6 @@ export type Todo = { id: number; text: string; done: boolean };
 export type Scope = "all" | "done";
 
 const todosSlice = createSlice({
-  name: "todos",
   initialState: {
     items: [
       { id: 1, text: "design the runtime", done: true },
