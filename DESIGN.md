@@ -35,7 +35,7 @@ The design collapses to one thesis:
 ### State: slices are the single source of truth
 
 - State is one immutable tree composed from **slices** (RTK flavor): `createSlice({ name, initialState, reducers })`.
-- Slices are **statically registered**. The registry is the app's schema; `typeof rootReducer` / `typeof initialState` is the domain of paths.
+- Slices are **statically registered**. The registry is the app's schema; the path space is recovered *syntactically* from each slice's `initialState` — no type checker.
 - Updates happen only through **actions**. Each reducer is pure and Immer-backed, so updates are immutable and share structure.
 - Consequences: the state shape is knowable to the compiler; the action set is a closed union; a change is a new tree that differs from the old in O(changed).
 
@@ -60,6 +60,24 @@ Three anchors in otherwise-normal TypeScript:
 3. **islands** → the impure boundary
 
 Everything else is plain TS, passed through and treated as pure-but-opaque.
+
+**The compiler needs no type checker.** All three anchors are recoverable from
+syntax alone:
+
+- the **schema** comes from the store's reducer map (`configureStore({ reducer:
+  { todos: todosSlice.reducer } })`), each slice's `initialState` object literal
+  (field names → the path space), and each slice's `reducers` keys (→ actions);
+- a component's **state parameter** must *syntactically name* a registered slice —
+  its type must bottom out, through simple aliases, in an expression naming the
+  slice constant (`Slice<typeof todosSlice>`, `ReturnType<typeof
+  todosSlice.reducer>`). General type inference is never required;
+- a **read** is a property access on the state parameter, and a hole's
+  **destination** (child vs attribute) is its JSX position.
+
+Types are therefore for *authoring* (the editor checks the body) and for
+diagnostics — never for code generation. That keeps the compiler **host-agnostic**
+(Babel, Oxc, SWC, or tsc) and independent of TypeScript's transform API, which
+TypeScript 7 removes.
 
 ## What the compiler emits
 
@@ -89,6 +107,7 @@ Plus the runtime: store subscription, changed-path walk, patch loop.
 | --- | --- | --- |
 | Closed shape set | discriminated unions + `never` default, one module per union | TS unions are open and structural |
 | Visible reads | compiled AST of the view | dynamic access hides reads |
+| Slice binding | the state param's type names a registered slice | resolved without the type checker |
 | Purity | capability-free view module + pure-import rule | TS has no effect system |
 | Immutability | Immer + `readonly`, freeze in dev | `readonly` is shallow and erased |
 | Serializable state | the store *is* a data structure | — |

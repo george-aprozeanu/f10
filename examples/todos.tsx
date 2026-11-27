@@ -64,8 +64,9 @@ const todosSlice = createSlice({
 
 export const { added, toggled, removed, scopeChanged } = todosSlice.actions;
 
-/** The slice's state type. State params are typed to the whole slice; the
- *  compiler derives the *actual* read set from the body (see DESIGN.md). */
+/** The slice's state type, written so the compiler can resolve it
+ *  *syntactically*: the annotation bottoms out in `todosSlice`, a registered
+ *  slice. Binding a state param needs no type inference (see DESIGN.md). */
 export type TodoSlice = ReturnType<typeof todosSlice.reducer>;
 
 export const store = configureStore({ reducer: { todos: todosSlice.reducer } });

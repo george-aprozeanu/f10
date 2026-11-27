@@ -10,8 +10,8 @@ The *user-facing* component model lives in [DESIGN.md](./DESIGN.md) and
 | --- | --- | --- |
 | `f10` | Public entry. Re-exports `mount` and types; subpath exports `./jsx-runtime` and `./jsx-dev-runtime` so `tsc`'s JSX check resolves and untransformed code still runs. | `runtime`, `jsx-runtime` |
 | `runtime` | The engine: mount, store binding, changed-path walk, graph, patch loop, regions, islands, DOM ops. | `f10/jsx-runtime` (types only) |
-| `compiler` | The TS transformer: schema extraction, read analysis, codegen, diagnostics. | `typescript` |
-| `build` | Bundler plugins wiring the transformer into a build (Vite first). | `compiler` |
+| `compiler` | Front end + codegen: schema extraction, read analysis, emit, diagnostics. Host-agnostic — no type checker. | host parser |
+| `build` | Bundler plugins hosting the compiler in a build (Babel first). | `compiler` |
 | `examples` | Spec fixtures the compiler and runtime are both built against. | `f10` |
 
 Not yet a package: `testing` helpers (see v0 non-goals).
@@ -38,10 +38,10 @@ paths, holes, and DOM. All shape lives in compiled code.
 
 | Pass | Responsibility |
 | --- | --- |
-| `schema` | Read the slice registry; derive the **path space** and the **action set**. |
-| `analyze` | Per view: collect reads (paths), props, derived nodes, structural constructs, handlers → an IR. |
+| `schema` | Read the store's reducer map, each slice's `initialState` and `reducers` — **syntactically** — and derive the **path space** and the **action set**. |
+| `analyze` | Per view: collect reads (property accesses), props, derived nodes, structural constructs, handlers, and the state param's **syntactic slice reference** → an IR. |
 | `emit` | Lower the IR → `create`/`update` + hole registrations tagged with their source paths. |
-| `transform` | The TS transformer entry (`before` on the JSX AST); plugin glue; source maps. |
+| `transform` | The host entry — a Babel plugin first; host-agnostic (Babel/Oxc/SWC). Plugin glue; source maps. |
 | `diagnostics` | Errors and bail-outs: what the compiler refuses, and what it degrades. |
 
 ## Contracts
@@ -73,8 +73,8 @@ no search, no tracking.
 
 A parent's markup site resolves, at compile time: the child component, its props
 (values, action creators — assigned directly), and its state projection (bound to
-root paths via the slice registry). This is where the "flatten the binding"
-behavior lives.
+root paths via the slice registry — resolved **syntactically**, with no type
+checker). This is where the "flatten the binding" behavior lives.
 
 ## Data flow
 
@@ -96,6 +96,19 @@ dispatch ──▶ store reduces ──▶ walk(prev, next) ──▶ changed pa
                                                    │
                                     affected holes ──▶ writers ──▶ dom ops
 ```
+
+## Toolchain
+
+The compiler is **host-agnostic**: it needs a parser it can read and an emit
+target, not the TypeScript type checker. Schema, slice binding, reads, and hole
+destinations are all recoverable from syntax (see DESIGN.md). This insulates f10
+from TypeScript 7's removal of the JS `ts.Transformer` API — which breaks
+`ts-patch`, `typia`, and legacy `ngtsc` pipelines — and from the "two JSX
+pipelines" problem.
+
+v0 target: a **Babel plugin** (best JSX, source-map, and bundler story), with Oxc
+or SWC as later hosts. A type checker, if used at all, is opt-in for diagnostics
+only.
 
 ## v0 non-goals (not components yet)
 
