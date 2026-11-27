@@ -30,11 +30,16 @@ interface Diagnostic {
   reason: string;
 }
 
+interface ComponentInfo {
+  state: boolean;
+  slicePath: string[] | null;
+}
+
 interface Meta {
   components: string[];
   diagnostics: Diagnostic[];
   used: Set<string>;
-  local: Map<string, { state: boolean }>;
+  local: Map<string, ComponentInfo>;
 }
 
 class Bail extends Error {}
@@ -48,10 +53,124 @@ function jsxText(raw: string): string {
 
 function isComponentShaped(fn: t.FunctionDeclaration): boolean {
   if (!fn.id || !t.isBlockStatement(fn.body)) return false;
-  if (fn.body.body.length !== 1) return false;
-  const statement = fn.body.body[0];
-  if (!t.isReturnStatement(statement) || !statement.argument) return false;
-  return t.isJSXElement(statement.argument);
+  const body = fn.body.body;
+  if (body.length === 0) return false;
+  const last = body[body.length - 1];
+  if (!t.isReturnStatement(last) || !t.isJSXElement(last.argument)) return false;
+  for (let i = 0; i < body.length - 1; i++) {
+    const statement = body[i];
+    if (!t.isVariableDeclaration(statement)) return false;
+    if (statement.kind !== "const" && statement.kind !== "let") return false;
+  }
+  return true;
+}
+
+function unwrapExport(statement: t.Statement): t.Statement {
+  if (t.isExportNamedDeclaration(statement) && statement.declaration) return statement.declaration;
+  return statement;
+}
+
+/** `todosSlice.reducer` (a value position) -> `todosSlice`. */
+function sliceIdentFromReducerMember(node: t.Node): string | null {
+  if (!t.isMemberExpression(node)) return null;
+  if (t.isIdentifier(node.object) && t.isIdentifier(node.property) && node.property.name === "reducer") {
+    return node.object.name;
+  }
+  return null;
+}
+
+/** `typeof todosSlice.reducer` (a type position) -> `todosSlice`. */
+function sliceIdentFromQuery(exprName: t.Node): string | null {
+  if (t.isIdentifier(exprName)) return exprName.name;
+  if (t.isTSQualifiedName(exprName) && t.isIdentifier(exprName.left)) return exprName.left.name;
+  return null;
+}
+
+/** Resolve a state parameter's type annotation to the slice identifier it names,
+ *  following simple `type X = ReturnType<typeof slice.reducer>` aliases. */
+function sliceIdentFromType(node: t.Node | null | undefined, aliases: Map<string, string>): string | null {
+  if (!node || !t.isTSTypeReference(node)) return null;
+  if (t.isIdentifier(node.typeName) && node.typeName.name === "ReturnType") {
+    const param = node.typeParameters?.params[0];
+    if (param && t.isTSTypeQuery(param)) return sliceIdentFromQuery(param.exprName);
+    return null;
+  }
+  if (t.isIdentifier(node.typeName)) return aliases.get(node.typeName.name) ?? null;
+  return null;
+}
+
+function resolveSlicePath(
+  param: t.Node,
+  aliases: Map<string, string>,
+  reducerMap: Map<string, string>,
+): string[] | null {
+  if (!t.isIdentifier(param) || !param.typeAnnotation) return null;
+  const annotation = param.typeAnnotation;
+  if (!t.isTSTypeAnnotation(annotation)) return null;
+  const ident = sliceIdentFromType(annotation.typeAnnotation, aliases);
+  if (!ident) return null;
+  const key = reducerMap.get(ident);
+  return key ? [key] : null;
+}
+
+/** Find `configureStore({ reducer: { key: <slice>.reducer } })` and map each
+ *  slice identifier to its key in the root state. */
+function collectReducerMap(
+  program: t.Node,
+  into: Map<string, string>,
+  reducerAlias: Map<string, string>,
+): void {
+  walk(program, (node) => {
+    if (!t.isCallExpression(node)) return;
+    if (!t.isIdentifier(node.callee) || node.callee.name !== "configureStore") return;
+    const arg = node.arguments[0];
+    if (!arg || !t.isObjectExpression(arg)) return;
+    let reducer: t.Node | null = null;
+    for (const property of arg.properties) {
+      if (t.isObjectProperty(property) && t.isIdentifier(property.key) && property.key.name === "reducer") {
+        reducer = property.value;
+      }
+    }
+    if (!reducer || !t.isObjectExpression(reducer)) return;
+    for (const entry of reducer.properties) {
+      if (!t.isObjectProperty(entry)) continue;
+      const key = t.isIdentifier(entry.key)
+        ? entry.key.name
+        : t.isStringLiteral(entry.key)
+          ? entry.key.value
+          : null;
+      if (!key) continue;
+      let ident = sliceIdentFromReducerMember(entry.value);
+      if (!ident && t.isIdentifier(entry.value)) ident = reducerAlias.get(entry.value.name) ?? null;
+      if (ident) into.set(ident, key);
+    }
+  });
+}
+
+function extractKey(jsx: t.JSXElement): t.Expression | null {
+  for (const attr of jsx.openingElement.attributes) {
+    if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name) && attr.name.name === "key") {
+      const value = attr.value;
+      if (value && t.isJSXExpressionContainer(value) && !t.isJSXEmptyExpression(value.expression)) {
+        return value.expression as t.Expression;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+function isListExpression(expression: t.Expression): expression is t.CallExpression {
+  if (!t.isCallExpression(expression)) return false;
+  const callee = expression.callee;
+  if (!t.isMemberExpression(callee)) return false;
+  if (!t.isIdentifier(callee.property) || callee.property.name !== "map") return false;
+  const fn = expression.arguments[0];
+  return (
+    (t.isArrowFunctionExpression(fn) || t.isFunctionExpression(fn)) &&
+    fn.params.length === 1 &&
+    t.isIdentifier(fn.params[0])
+  );
 }
 
 function walk(node: t.Node, visit: (node: t.Node) => void): void {
@@ -121,10 +240,11 @@ class Emitter {
     private readonly stateName: string | undefined,
   ) {}
 
-  emitRoot(node: t.JSXElement): t.Identifier {
+  emitRoot(node: t.JSXElement): t.Expression {
     const name = node.openingElement.name;
     if (t.isJSXIdentifier(name) && /^[A-Z]/.test(name.name)) {
-      throw new Bail("a component's root must be an element");
+      const childId = this.emitChild(null, node);
+      return t.memberExpression(childId, t.identifier("node"));
     }
     return this.emitElement(node, null);
   }
@@ -189,6 +309,10 @@ class Emitter {
           this.emitConditional(elId, expr);
           continue;
         }
+        if (isListExpression(expr)) {
+          this.emitList(elId, expr);
+          continue;
+        }
         if (containsCall(expr)) throw new Bail("function calls in child values are not supported yet");
         const textId = this.next("t");
         this.decls.push(
@@ -249,9 +373,32 @@ class Emitter {
       throw new Bail("event handlers must be expressions");
     }
     const action = value.expression as t.Expression;
+    if (t.isArrowFunctionExpression(action) || t.isFunctionExpression(action)) {
+      throw new Bail("handlers must be actions, not closures");
+    }
     const event = key.slice(2).toLowerCase();
     const dispatch = t.memberExpression(this.ctx, t.identifier("dispatch"));
-    const handler = t.arrowFunctionExpression([], t.callExpression(dispatch, [action]));
+    const eventParam = t.identifier("_event");
+
+    // A *called* creator carries a static payload; a *bare* creator is dispatched
+    // with the event's value. Either way the handler stays closure-free.
+    const payload: t.Expression = t.isCallExpression(action)
+      ? action
+      : t.callExpression(action, [
+          this.call("eventValue", [t.memberExpression(eventParam, t.identifier("target"))]),
+        ]);
+
+    const body: t.Statement[] = [];
+    if (event === "submit") {
+      // Subscribing to a form's submit means taking it over.
+      body.push(
+        t.expressionStatement(
+          t.callExpression(t.memberExpression(eventParam, t.identifier("preventDefault")), []),
+        ),
+      );
+    }
+    body.push(t.expressionStatement(t.callExpression(dispatch, [payload])));
+    const handler = t.arrowFunctionExpression([eventParam], t.blockStatement(body));
     this.decls.push(
       t.expressionStatement(this.call("listen", [el, t.stringLiteral(event), handler])),
     );
@@ -287,6 +434,7 @@ class Emitter {
                 null,
                 [],
                 t.blockStatement([
+                  ...branch.disposers,
                   t.expressionStatement(
                     t.callExpression(t.memberExpression(root, t.identifier("remove")), []),
                   ),
@@ -377,29 +525,38 @@ class Emitter {
     this.collectReads(condition);
   }
 
-  /** Emit a props-only child component: `mountChild` once, `update` its props,
-   *  and dispose it with the parent. */
-  private emitChild(parent: t.Identifier, jsx: t.JSXElement): void {
+  /** Emit a child component: `mountChild` once, `update` its props, dispose it
+   *  with the parent. A child that reads a slice gets its resolved `slicePath`. */
+  private emitChild(parent: t.Identifier | null, jsx: t.JSXElement): t.Identifier {
     const nameNode = jsx.openingElement.name;
     if (!t.isJSXIdentifier(nameNode)) throw new Bail("unsupported component reference");
     const name = nameNode.name;
 
     const info = this.meta.local.get(name);
     if (!info) throw new Bail(`child component ${name} is not declared in this module`);
-    if (info.state) throw new Bail(`child component ${name} reads a slice; only props-only children are supported yet`);
     if (hasChildren(jsx)) throw new Bail("children passed to components are not supported yet");
+
+    let slice: t.ArrayExpression | null = null;
+    if (info.state) {
+      if (!info.slicePath) {
+        throw new Bail(`child component ${name}: could not resolve which slice it reads`);
+      }
+      slice = t.arrayExpression(info.slicePath.map((key) => t.stringLiteral(key)));
+    }
 
     const props = this.buildProps(jsx);
     const childId = this.next("child");
+    const args: t.Expression[] = [this.ctx, t.identifier(name), t.cloneNode(props, true)];
+    if (slice) args.push(t.cloneNode(slice, true));
+
     this.decls.push(
       t.variableDeclaration("const", [
-        t.variableDeclarator(
-          childId,
-          this.call("mountChild", [this.ctx, t.identifier(name), t.cloneNode(props, true)]),
-        ),
+        t.variableDeclarator(childId, this.call("mountChild", args)),
       ]),
     );
-    this.decls.push(this.append(parent, t.memberExpression(childId, t.identifier("node"))));
+    if (parent) {
+      this.decls.push(this.append(parent, t.memberExpression(childId, t.identifier("node"))));
+    }
     this.updates.push(
       t.expressionStatement(
         t.callExpression(t.memberExpression(childId, t.identifier("update")), [
@@ -412,6 +569,7 @@ class Emitter {
         t.callExpression(t.memberExpression(childId, t.identifier("dispose")), []),
       ),
     );
+    return childId;
   }
 
   private buildProps(jsx: t.JSXElement): t.ObjectExpression {
@@ -444,6 +602,225 @@ class Emitter {
       );
     }
     return t.objectExpression(properties);
+  }
+
+  /** Emit a keyed list region from `array.map(item => <element key={…} />)`. */
+  private emitList(parent: t.Identifier, expression: t.CallExpression): void {
+    const callee = expression.callee as t.MemberExpression;
+    const array = callee.object as t.Expression;
+    const fn = expression.arguments[0] as t.ArrowFunctionExpression | t.FunctionExpression;
+    const paramName = (fn.params[0] as t.Identifier).name;
+
+    let jsx: t.JSXElement | null = null;
+    if (t.isJSXElement(fn.body)) {
+      jsx = fn.body;
+    } else if (t.isBlockStatement(fn.body)) {
+      const statements = fn.body.body;
+      if (
+        statements.length === 1 &&
+        t.isReturnStatement(statements[0]) &&
+        t.isJSXElement(statements[0].argument)
+      ) {
+        jsx = statements[0].argument;
+      }
+    }
+    if (!jsx) throw new Bail("list items must return a single element");
+
+    const keyExpression = extractKey(jsx);
+    if (!keyExpression) throw new Bail("list items need a key");
+
+    const item = new Emitter(this.meta, this.ctx, this.stateName);
+    const itemRoot = item.emitRoot(jsx);
+    for (const segments of item.reads.values()) this.addRead(segments);
+
+    const renderer = t.arrowFunctionExpression(
+      [t.identifier(paramName)],
+      t.blockStatement([
+        ...item.decls,
+        t.returnStatement(
+          t.objectExpression([
+            t.objectProperty(t.identifier("node"), itemRoot),
+            t.objectProperty(
+              t.identifier("update"),
+              t.functionExpression(
+                null,
+                [t.identifier("_item")],
+                t.blockStatement([
+                  t.expressionStatement(
+                    t.assignmentExpression("=", t.identifier(paramName), t.identifier("_item")),
+                  ),
+                  ...item.updates,
+                ]),
+              ),
+            ),
+            t.objectProperty(
+              t.identifier("dispose"),
+              t.functionExpression(
+                null,
+                [],
+                t.blockStatement([
+                  ...item.disposers,
+                  t.expressionStatement(
+                    t.callExpression(t.memberExpression(itemRoot, t.identifier("remove")), []),
+                  ),
+                ]),
+              ),
+            ),
+          ]),
+        ),
+      ]),
+    );
+
+    const itemsId = this.next("items");
+    const instancesId = this.next("instances");
+    const anchorId = this.next("anchor");
+    const regionId = this.next("region");
+    const syncId = this.next("sync");
+
+    const get = (id: t.Identifier, key: t.Identifier) =>
+      t.callExpression(t.memberExpression(id, t.identifier("get")), [key]);
+
+    this.decls.push(
+      t.variableDeclaration("let", [
+        t.variableDeclarator(itemsId, t.newExpression(t.identifier("Map"), [])),
+      ]),
+      t.variableDeclaration("const", [
+        t.variableDeclarator(instancesId, t.newExpression(t.identifier("Map"), [])),
+      ]),
+      t.variableDeclaration("const", [t.variableDeclarator(anchorId, this.call("anchor", [this.doc()]))]),
+      this.append(parent, anchorId),
+    );
+
+    this.meta.used.add("ListRegion");
+    this.decls.push(
+      t.variableDeclaration("const", [
+        t.variableDeclarator(
+          regionId,
+          t.newExpression(t.identifier("ListRegion"), [
+            parent,
+            anchorId,
+            t.objectExpression([
+              t.objectProperty(
+                t.identifier("create"),
+                t.functionExpression(
+                  null,
+                  [t.identifier("key")],
+                  t.blockStatement([
+                    t.variableDeclaration("const", [
+                      t.variableDeclarator(
+                        t.identifier("_item"),
+                        t.callExpression(renderer, [get(itemsId, t.identifier("key"))]),
+                      ),
+                    ]),
+                    t.expressionStatement(
+                      t.callExpression(t.memberExpression(instancesId, t.identifier("set")), [
+                        t.identifier("key"),
+                        t.identifier("_item"),
+                      ]),
+                    ),
+                    t.returnStatement(
+                      t.memberExpression(t.identifier("_item"), t.identifier("node")),
+                    ),
+                  ]),
+                ),
+              ),
+              t.objectProperty(
+                t.identifier("update"),
+                t.functionExpression(
+                  null,
+                  [t.identifier("key")],
+                  t.blockStatement([
+                    t.expressionStatement(
+                      t.callExpression(
+                        t.memberExpression(get(instancesId, t.identifier("key")), t.identifier("update")),
+                        [get(itemsId, t.identifier("key"))],
+                      ),
+                    ),
+                  ]),
+                ),
+              ),
+              t.objectProperty(
+                t.identifier("remove"),
+                t.functionExpression(
+                  null,
+                  [t.identifier("key")],
+                  t.blockStatement([
+                    t.variableDeclaration("const", [
+                      t.variableDeclarator(
+                        t.identifier("_item"),
+                        get(instancesId, t.identifier("key")),
+                      ),
+                    ]),
+                    t.ifStatement(
+                      t.identifier("_item"),
+                      t.expressionStatement(
+                        t.callExpression(
+                          t.memberExpression(t.identifier("_item"), t.identifier("dispose")),
+                          [],
+                        ),
+                      ),
+                    ),
+                    t.expressionStatement(
+                      t.callExpression(t.memberExpression(instancesId, t.identifier("delete")), [
+                        t.identifier("key"),
+                      ]),
+                    ),
+                  ]),
+                ),
+              ),
+            ]),
+          ]),
+        ),
+      ]),
+    );
+
+    this.decls.push(
+      t.functionDeclaration(
+        t.identifier(syncId.name),
+        [],
+        t.blockStatement([
+          t.expressionStatement(
+            t.assignmentExpression(
+              "=",
+              itemsId,
+              t.newExpression(t.identifier("Map"), [
+                t.callExpression(
+                  t.memberExpression(t.cloneNode(array, true), t.identifier("map")),
+                  [
+                    t.arrowFunctionExpression(
+                      [t.identifier(paramName)],
+                      t.arrayExpression([t.cloneNode(keyExpression, true), t.identifier(paramName)]),
+                    ),
+                  ],
+                ),
+              ]),
+            ),
+          ),
+          t.expressionStatement(
+            t.callExpression(t.memberExpression(regionId, t.identifier("reconcile")), [
+              t.arrayExpression([
+                t.spreadElement(
+                  t.callExpression(t.memberExpression(itemsId, t.identifier("keys")), []),
+                ),
+              ]),
+            ]),
+          ),
+        ]),
+      ),
+    );
+    this.decls.push(t.expressionStatement(t.callExpression(t.identifier(syncId.name), [])));
+    this.updates.push(t.expressionStatement(t.callExpression(t.identifier(syncId.name), [])));
+    this.disposers.push(
+      t.expressionStatement(
+        t.callExpression(t.memberExpression(regionId, t.identifier("dispose")), []),
+      ),
+    );
+    this.collectReads(array);
+  }
+
+  /** Public wrapper so the body compiler can contribute reads. */
+  collect(node: t.Node): void {
+    this.collectReads(node);
   }
 
   private addRead(segments: string[]): void {
@@ -486,15 +863,48 @@ function compileComponent(fn: t.FunctionDeclaration, meta: Meta): t.ObjectExpres
   }
   const stateName = stateParam ? stateParam.name : undefined;
 
-  const statement = (fn.body as t.BlockStatement).body[0] as t.ReturnStatement;
-  const jsx = statement.argument as t.JSXElement;
+  const statements = (fn.body as t.BlockStatement).body;
+  const jsx = (statements[statements.length - 1] as t.ReturnStatement).argument as t.JSXElement;
+  const leading = statements
+    .slice(0, -1)
+    .filter((statement): statement is t.VariableDeclaration => t.isVariableDeclaration(statement));
 
   const ctx = t.identifier("ctx");
   const emitter = new Emitter(meta, ctx, stateName);
   const root = emitter.emitRoot(jsx);
 
+  const derivedNames: string[] = [];
+  const derivedAssignments: t.Statement[] = [];
+  for (const declaration of leading) {
+    for (const declarator of declaration.declarations) {
+      if (!t.isIdentifier(declarator.id) || !declarator.init) {
+        throw new Bail("derived values must be simple `const name = expression` declarations");
+      }
+      derivedNames.push(declarator.id.name);
+      derivedAssignments.push(
+        t.expressionStatement(
+          t.assignmentExpression("=", t.identifier(declarator.id.name), declarator.init),
+        ),
+      );
+      emitter.collect(declarator.init);
+    }
+  }
+
   const props0 = t.identifier("_props0");
   const state0 = t.identifier("_state0");
+
+  const computePrelude: t.Statement[] = [];
+  let computeCall: t.Statement | null = null;
+  if (derivedNames.length > 0) {
+    computePrelude.push(
+      t.variableDeclaration(
+        "let",
+        derivedNames.map((name) => t.variableDeclarator(t.identifier(name))),
+      ),
+      t.functionDeclaration(t.identifier("_compute"), [], t.blockStatement(derivedAssignments)),
+    );
+    computeCall = t.expressionStatement(t.callExpression(t.identifier("_compute"), []));
+  }
 
   const createBody: t.Statement[] = [];
   if (hasProps) {
@@ -511,6 +921,8 @@ function compileComponent(fn: t.FunctionDeclaration, meta: Meta): t.ObjectExpres
       ]),
     );
   }
+  createBody.push(...computePrelude);
+  if (computeCall) createBody.push(computeCall);
   createBody.push(...emitter.decls);
 
   const updateBody: t.Statement[] = [];
@@ -528,6 +940,7 @@ function compileComponent(fn: t.FunctionDeclaration, meta: Meta): t.ObjectExpres
       ),
     );
   }
+  if (computeCall) updateBody.push(t.cloneNode(computeCall, true));
   updateBody.push(...emitter.updates);
 
   const createParams: t.Identifier[] = [ctx, props0];
@@ -579,16 +992,42 @@ export default function f10(): PluginObj {
     visitor: {
       Program: {
         enter(path: NodePath<t.Program>, state: any) {
-          const local = new Map<string, { state: boolean }>();
-          for (const statement of path.node.body) {
-            const declaration =
-              t.isExportNamedDeclaration(statement) && statement.declaration
-                ? statement.declaration
-                : statement;
-            if (t.isFunctionDeclaration(declaration) && declaration.id && isComponentShaped(declaration)) {
-              local.set(declaration.id.name, { state: declaration.params.length > 1 });
+          const aliases = new Map<string, string>();
+          const reducerAlias = new Map<string, string>();
+          const reducerMap = new Map<string, string>();
+          const body = path.node.body;
+
+          for (const statement of body) {
+            const declaration = unwrapExport(statement);
+            if (t.isTSTypeAliasDeclaration(declaration)) {
+              const ident = sliceIdentFromType(declaration.typeAnnotation, aliases);
+              if (ident) aliases.set(declaration.id.name, ident);
+              continue;
+            }
+            if (t.isVariableDeclaration(declaration)) {
+              for (const declarator of declaration.declarations) {
+                if (t.isIdentifier(declarator.id) && declarator.init) {
+                  const ident = sliceIdentFromReducerMember(declarator.init);
+                  if (ident) reducerAlias.set(declarator.id.name, ident);
+                }
+              }
             }
           }
+
+          collectReducerMap(path.node, reducerMap, reducerAlias);
+
+          const local = new Map<string, ComponentInfo>();
+          for (const statement of body) {
+            const declaration = unwrapExport(statement);
+            if (t.isFunctionDeclaration(declaration) && declaration.id && isComponentShaped(declaration)) {
+              const stateParam = declaration.params[1];
+              local.set(declaration.id.name, {
+                state: stateParam != null,
+                slicePath: stateParam ? resolveSlicePath(stateParam, aliases, reducerMap) : null,
+              });
+            }
+          }
+
           state.f10 = { components: [], diagnostics: [], used: new Set<string>(), local } as Meta;
         },
         exit(path: NodePath<t.Program>, state: any) {

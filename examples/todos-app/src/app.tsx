@@ -1,9 +1,9 @@
-import { createSlice } from "@reduxjs/toolkit";
+import { configureStore, createSlice } from "@reduxjs/toolkit";
 
 export type Todo = { id: number; text: string; done: boolean };
 export type Scope = "all" | "done";
 
-const todos = createSlice({
+const todosSlice = createSlice({
   name: "todos",
   initialState: {
     items: [
@@ -12,41 +12,111 @@ const todos = createSlice({
       { id: 3, text: "ship it", done: false },
     ] as Todo[],
     scope: "all" as Scope,
+    nextId: 4,
   },
   reducers: {
+    added(state, action: { payload: string }) {
+      state.items.push({ id: state.nextId++, text: action.payload, done: false });
+    },
+    toggled(state, action: { payload: number }) {
+      const todo = state.items.find((t) => t.id === action.payload);
+      if (todo) todo.done = !todo.done;
+    },
+    removed(state, action: { payload: number }) {
+      state.items = state.items.filter((t) => t.id !== action.payload);
+    },
     scopeChanged(state, action: { payload: Scope }) {
       state.scope = action.payload;
     },
   },
 });
 
-export const { scopeChanged } = todos.actions;
-export const todosReducer = todos.reducer;
+export const { added, toggled, removed, scopeChanged } = todosSlice.actions;
 
-export type AppState = { todos: { items: Todo[]; scope: Scope } };
+/** Declared statically so the compiler can read the reducer map and resolve
+ *  which slice each state-reading component reads. */
+export const store = configureStore({ reducer: { todos: todosSlice.reducer } });
 
-/**
- * The root reads the whole app state (mount hands it the root state). Reaching
- * a *slice* from a component is what the compiler's slice-resolution pass will
- * do; until then, a root may address `state.<slice>` directly.
- */
-export function Label({ text }: { text: string }) {
-  return <span class="label">{text}</span>;
+export type TodosState = ReturnType<typeof todosSlice.reducer>;
+
+// --- components -------------------------------------------------------------
+
+export function TodoRow({
+  todo,
+  ontoggle,
+  onremove,
+}: {
+  todo: Todo;
+  ontoggle: (id: number) => unknown;
+  onremove: (id: number) => unknown;
+}) {
+  return (
+    <li class="row">
+      <input type="checkbox" checked={todo.done} onchange={ontoggle(todo.id)} />
+      <span class="text">{todo.text}</span>
+      <button class="remove" onclick={onremove(todo.id)}>×</button>
+    </li>
+  );
 }
 
-export function App(props: Record<string, never>, state: AppState) {
+export function TodoList(
+  {
+    heading,
+    ontoggle,
+    onremove,
+  }: {
+    heading: string;
+    ontoggle: (id: number) => unknown;
+    onremove: (id: number) => unknown;
+  },
+  todos: TodosState,
+) {
+  const shown = todos.items.filter((t) => todos.scope === "all" || t.done);
+  return (
+    <section class="list">
+      <h2>{heading} <span class="count">{shown.length}</span></h2>
+      {shown.length === 0 ? (
+        <p class="empty">nothing to show</p>
+      ) : (
+        <ul>
+          {shown.map((t) => (
+            <TodoRow key={t.id} todo={t} ontoggle={ontoggle} onremove={onremove} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export function FilterBar({ onselect }: { onselect: (scope: Scope) => unknown }, todos: TodosState) {
+  const total = todos.items.length;
+  return (
+    <nav class="filters">
+      <span class="scope">scope: {todos.scope}</span>
+      <span class="count">{total}</span>
+      <button class="all" onclick={onselect("all")}>All</button>
+      <button class="done" onclick={onselect("done")}>Done</button>
+    </nav>
+  );
+}
+
+export function NewTodo({ onadd }: { onadd: (text: string) => unknown }) {
+  return (
+    <form class="new" onsubmit={onadd}>
+      <input name="text" placeholder="What needs doing?" />
+      <button type="submit">Add</button>
+    </form>
+  );
+}
+
+/** No state: children resolve their own context against the slice registry. */
+export function App(props: Record<string, never>) {
   return (
     <div class="app">
       <h1>f10 todos</h1>
-      <p class="scope">scope: <Label text={state.todos.scope} /></p>
-      <p class="count">count: {state.todos.items.length}</p>
-      {state.todos.scope === "done" ? (
-        <p class="mode">showing done</p>
-      ) : (
-        <p class="mode">showing all</p>
-      )}
-      <button class="all" onclick={scopeChanged("all")}>All</button>
-      <button class="done" onclick={scopeChanged("done")}>Done</button>
+      <NewTodo onadd={added} />
+      <FilterBar onselect={scopeChanged} />
+      <TodoList heading="Todos" ontoggle={toggled} onremove={removed} />
     </div>
   );
 }

@@ -102,6 +102,90 @@ describe("compiler", () => {
     expect(runtimeImports).toContain("mountChild");
   });
 
+  it("compiles a list into a keyed region", () => {
+    const { code, diagnostics, runtimeImports } = compile(`
+      export function Row({ text }: { text: string }) {
+        return <li>{text}</li>;
+      }
+      export function List(props: Record<string, never>, todos: { items: { id: number; text: string }[] }) {
+        return <ul>{todos.items.map((t) => <Row key={t.id} text={t.text} />)}</ul>;
+      }
+    `);
+    expect(diagnostics).toEqual([]);
+    expect(code).toContain("new ListRegion(");
+    expect(code).toContain("reconcile");
+    expect(runtimeImports).toContain("ListRegion");
+    expect(runtimeImports).toContain("mountChild");
+  });
+
+  it("bails on a list item without a key", () => {
+    const { diagnostics } = compile(`
+      export function List(props: Record<string, never>, todos: { items: { id: number }[] }) {
+        return <ul>{todos.items.map((t) => <li>{t.id}</li>)}</ul>;
+      }
+    `);
+    expect(diagnostics[0].reason).toContain("key");
+  });
+
+  it("compiles derived locals", () => {
+    const { code, diagnostics } = compile(`
+      export function Filtered(props: Record<string, never>, todos: { items: string[] }) {
+        const shown = todos.items.filter((x) => x !== "");
+        return <p>{shown.length}</p>;
+      }
+    `);
+    expect(diagnostics).toEqual([]);
+    expect(code).toContain("_compute");
+  });
+
+  it("resolves a state-reading child's slice from the store's reducer map", () => {
+    const { code, diagnostics } = compile(`
+      import { configureStore, createSlice } from "@reduxjs/toolkit";
+      const todosSlice = createSlice({ name: "todos", initialState: { items: [] as string[] }, reducers: {} });
+      configureStore({ reducer: { todos: todosSlice.reducer } });
+      type TodosState = ReturnType<typeof todosSlice.reducer>;
+      export function Row(props: Record<string, never>, todos: TodosState) {
+        return <li>{todos.items.length}</li>;
+      }
+      export function List(props: Record<string, never>) {
+        return <ul><Row /></ul>;
+      }
+    `);
+    expect(diagnostics).toEqual([]);
+    expect(code).toContain('mountChild(ctx, Row, {}, ["todos"])');
+  });
+
+  it("bails when a state-reading child's slice cannot be resolved", () => {
+    const { diagnostics } = compile(`
+      export function Row(props: Record<string, never>, todos: { items: string[] }) {
+        return <li>{todos.items.length}</li>;
+      }
+      export function List(props: Record<string, never>) {
+        return <ul><Row /></ul>;
+      }
+    `);
+    expect(diagnostics.some((d) => d.name === "List")).toBe(true);
+  });
+
+  it("compiles a bare creator to an event-value dispatch", () => {
+    const { code, runtimeImports } = compile(`
+      export function Form(props: { onadd: (text: string) => unknown }) {
+        return <form onsubmit={props.onadd}><input /></form>;
+      }
+    `);
+    expect(code).toContain("eventValue");
+    expect(runtimeImports).toContain("eventValue");
+  });
+
+  it("bails on a closure handler", () => {
+    const { diagnostics } = compile(`
+      export function Btn(props: { go: () => void }) {
+        return <button onclick={() => props.go()}>go</button>;
+      }
+    `);
+    expect(diagnostics[0].reason).toContain("closures");
+  });
+
   it("bails on a child that reads a slice", () => {
     const { diagnostics } = compile(`
       export function Child(props: Record<string, never>, todos: { x: number }) {

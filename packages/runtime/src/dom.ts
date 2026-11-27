@@ -49,6 +49,18 @@ export function setHidden(node: Element, hidden: boolean): void {
   }
 }
 
+/** The payload a bare event creator is dispatched with: an event target's
+ *  `value`, or a form's first field's value for a submit. */
+export function eventValue(target: EventTarget | null): string {
+  const element = target as (HTMLFormElement & HTMLInputElement) | null;
+  if (!element) return "";
+  if (element.tagName === "FORM") {
+    const field = element.querySelector("input, textarea, select") as HTMLInputElement | null;
+    return field ? field.value : "";
+  }
+  return element.value ?? "";
+}
+
 export function listen(node: EventTarget, type: string, handler: EventListener): void {
   node.addEventListener(type, handler);
 }

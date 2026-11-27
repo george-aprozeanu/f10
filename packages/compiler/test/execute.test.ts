@@ -48,6 +48,27 @@ export function Label({ text }: { text: string }) {
 export function Counter(props: Record<string, never>, todos: { scope: string }) {
   return <div class="counter"><Label text={todos.scope} /></div>;
 }
+
+export function TodoList(
+  { heading, ontoggle, onremove }: {
+    heading: string;
+    ontoggle: (id: number) => unknown;
+    onremove: (id: number) => unknown;
+  },
+  todos: { items: Todo[]; scope: string }
+) {
+  const shown = todos.items.filter((t) => t.text !== "");
+  return (
+    <section class="list">
+      <h2>{heading}</h2>
+      {shown.length === 0 ? (
+        <p class="empty">nothing</p>
+      ) : (
+        <ul>{shown.map((t) => <TodoRow key={t.id} todo={t} ontoggle={ontoggle} onremove={onremove} />)}</ul>
+      )}
+    </section>
+  );
+}
 `;
 
 function compile(source: string): string {
@@ -170,5 +191,49 @@ describe("compiled output runs", () => {
     expect(host.querySelector(".label")?.textContent).toBe("all");
     store.dispatch(todos.actions.scopeChanged("done"));
     expect(host.querySelector(".label")?.textContent).toBe("done");
+  });
+
+  it("renders a derived keyed list, dispatches from a row, and swaps to the empty branch", () => {
+    const store = configureStore({
+      reducer: { todos: todos.reducer },
+      preloadedState: {
+        todos: {
+          items: [
+            { id: 1, text: "a", done: false },
+            { id: 2, text: "b", done: false },
+          ],
+          scope: "all",
+        },
+      },
+    });
+    const graph = new Graph();
+    const ctx = createContext(document, graph, store);
+    connect(store, graph);
+
+    const list = mountChild(
+      ctx,
+      mod.TodoList,
+      { heading: "Todos", ontoggle: todos.actions.toggled, onremove: todos.actions.removed },
+      ["todos"],
+    );
+    const host = document.createElement("div");
+    host.appendChild(list.node);
+
+    expect(host.querySelectorAll("li.row")).toHaveLength(2);
+    expect(host.querySelector(".empty")).toBeNull();
+
+    (host.querySelector("li.row input") as HTMLInputElement).dispatchEvent(
+      new Event("change", { bubbles: true }),
+    );
+    expect(store.getState().todos.items[0].done).toBe(true);
+
+    (host.querySelector("li.row .remove") as HTMLButtonElement).dispatchEvent(
+      new Event("click", { bubbles: true }),
+    );
+    expect(host.querySelectorAll("li.row")).toHaveLength(1);
+
+    store.dispatch(todos.actions.removed(2));
+    expect(host.querySelectorAll("li.row")).toHaveLength(0);
+    expect(host.querySelector(".empty")).toBeTruthy();
   });
 });
