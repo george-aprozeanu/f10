@@ -1,5 +1,5 @@
 /**
- * Hand-written *compiled* output for `examples/todos.tsx`.
+ * Hand-written *compiled* output in the spirit of `examples/todos-app`.
  *
  * This is what the f10 compiler will eventually emit: per component, a `create`
  * that builds the DOM, a `reads` list of the state paths its output depends on,
@@ -26,7 +26,7 @@ export type Todo = { id: number; text: string; done: boolean; important: boolean
 export type Scope = "all" | "important";
 export type Column = "active" | "done";
 
-// --- the slice (as in examples/todos.tsx) -----------------------------------
+// --- the slice --------------------------------------------------------------
 
 const todosSlice = createSlice({
   name: "todos",

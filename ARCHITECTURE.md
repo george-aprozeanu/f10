@@ -1,8 +1,9 @@
 # f10 — Architecture
 
 The system's components, their responsibilities, and the contracts between them.
-The *user-facing* component model lives in [DESIGN.md](./DESIGN.md) and
-[examples/todos.tsx](./examples/todos.tsx); this document is about the machinery.
+The *user-facing* component model lives in [DESIGN.md](./DESIGN.md) and the
+worked example in [examples/todos-app](./examples/todos-app); this document is
+about the machinery.
 
 ## Packages
 
@@ -12,7 +13,7 @@ The *user-facing* component model lives in [DESIGN.md](./DESIGN.md) and
 | `runtime` | The engine: mount, store binding, changed-path walk, graph, patch loop, regions, islands, DOM ops. | `f10/jsx-runtime` (types only) |
 | `compiler` | Front end + codegen: schema extraction, read analysis, emit, diagnostics. Host-agnostic — no type checker. | host parser |
 | `build` | Bundler plugins hosting the compiler in a build (Babel first). | `compiler` |
-| `examples` | Spec fixtures the compiler and runtime are both built against. | `f10` |
+| `examples` | A worked example the compiler and runtime are both exercised against. | `f10` |
 
 Not yet a package: `testing` helpers (see v0 non-goals).
 
